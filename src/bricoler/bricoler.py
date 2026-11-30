@@ -751,6 +751,10 @@ class FreeBSDVMBootTask(Task):
             description="Number of CPUs to allocate to the VM",
             default=2,
         ),
+        'nested_virt': TaskParameter(
+            description="Provide hardware virtualization support to the VM, QEMU only",
+            default=False,
+        ),
         'nic_driver': TaskParameter(
             description="Network interface driver to use for the VM",
             default=VMRun.NetworkDriver.VIRTIO,
@@ -774,6 +778,8 @@ class FreeBSDVMBootTask(Task):
     def run(self, ctx):
         if self.hypervisor != VMHypervisor.QEMU and self.cpu is not None:
             raise ValueError("The cpu parameter requires QEMU")
+        if self.hypervisor != VMHypervisor.QEMU and self.nested_virt:
+            raise ValueError("The nested_virt parameter requires QEMU")
         match self.hypervisor:
             case VMHypervisor.BHYVE: cls = BhyveRun
             case VMHypervisor.QEMU: cls = QEMURun
@@ -788,6 +794,7 @@ class FreeBSDVMBootTask(Task):
             p9_shares=self.p9_shares,
             ssh_key=self.vm_image.ssh_key,
             cpu=self.cpu,
+            nested_virt=self.nested_virt,
         )
 
         # Save ssh and gdb addresses for later use.

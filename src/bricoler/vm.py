@@ -115,6 +115,7 @@ class VMRun:
         p9_shares: List[Tuple[str, Path]] = [],
         ssh_key: Optional[Path] = None,
         cpu: Optional[str] = None,
+        nested_virt: bool = False,
     ):
         self.image = image
         self.extra_disks = extra_disks
@@ -125,6 +126,7 @@ class VMRun:
         self.p9_shares = p9_shares
         self.ssh_key = ssh_key
         self.cpu = cpu
+        self.nested_virt = nested_virt
         self.gdb_addr = unused_tcp_addr()
         self.ssh_addr = unused_tcp_addr()
         self.vnc_addr = unused_tcp_addr(socket.gethostname())
@@ -330,10 +332,19 @@ class QEMURun(VMRun):
             )
 
     def machine_type(self) -> str:
-        return self.image.select({
+        machine_type = self.image.select({
             'amd64': "q35",
             'arm64': "virt,gic-version=3",
         }, "virt")
+        if self.nested_virt:
+            # QEMU's x86 emulation implements neither VT-x nor enough of
+            # AMD-V to run bhyve.
+            if self.image.machine != 'arm64/aarch64':
+                raise ValueError(
+                    f"qemu cannot provide nested virtualization for machine type '{self.image.machine}'"
+                )
+            machine_type += ",virtualization=on"
+        return machine_type
 
     def setup(self) -> List[Any]:
         exe = self.image.select({
