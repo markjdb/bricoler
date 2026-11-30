@@ -892,6 +892,10 @@ class FreeBSDRegressionTestSuiteBuildTask(FreeBSDSrcBuildAndInstallTask):
         # The in-tree ZFS tests take a long time to run and aren't very useful
         # outside of ZFS development.
         "WITHOUT_ZFS_TESTS=",
+        # WITHOUT_CLANG also disables LLVM_TARGET_ALL, which makes cross
+        # builds bootstrap a compiler and linker even when the host's match
+        # the source tree.
+        "WITH_LLVM_TARGET_ALL=",
     ])
 
 
