@@ -725,6 +725,10 @@ class FreeBSDVMBootTask(Task):
             default=VMRun.BlockDriver.VIRTIO,
             type=VMRun.BlockDriver
         ),
+        'cpu': TaskParameter(
+            description="CPU model to emulate, QEMU only",
+            type=str
+        ),
         'disk_list': TaskParameter(
             description="A list of extra files to add as disks",
             type=str
@@ -768,6 +772,8 @@ class FreeBSDVMBootTask(Task):
     }
 
     def run(self, ctx):
+        if self.hypervisor != VMHypervisor.QEMU and self.cpu is not None:
+            raise ValueError("The cpu parameter requires QEMU")
         match self.hypervisor:
             case VMHypervisor.BHYVE: cls = BhyveRun
             case VMHypervisor.QEMU: cls = QEMURun
@@ -781,6 +787,7 @@ class FreeBSDVMBootTask(Task):
             nic_driver=self.nic_driver,
             p9_shares=self.p9_shares,
             ssh_key=self.vm_image.ssh_key,
+            cpu=self.cpu,
         )
 
         # Save ssh and gdb addresses for later use.

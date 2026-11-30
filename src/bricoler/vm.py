@@ -114,6 +114,7 @@ class VMRun:
         nic_driver: NetworkDriver = NetworkDriver.VIRTIO,
         p9_shares: List[Tuple[str, Path]] = [],
         ssh_key: Optional[Path] = None,
+        cpu: Optional[str] = None,
     ):
         self.image = image
         self.extra_disks = extra_disks
@@ -123,6 +124,7 @@ class VMRun:
         self.nic_driver = nic_driver
         self.p9_shares = p9_shares
         self.ssh_key = ssh_key
+        self.cpu = cpu
         self.gdb_addr = unused_tcp_addr()
         self.ssh_addr = unused_tcp_addr()
         self.vnc_addr = unused_tcp_addr(socket.gethostname())
@@ -347,9 +349,11 @@ class QEMURun(VMRun):
                 f"qemu does not support machine type '{self.image.machine}'"
             )
 
-        cpu = self.image.select({
-            'arm64/aarch64c': "morello"
-        }, "max")
+        cpu = self.cpu
+        if cpu is None:
+            cpu = self.image.select({
+                'arm64/aarch64c': "morello"
+            }, "max")
 
         qemu_cmd = [
             exe,
