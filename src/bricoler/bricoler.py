@@ -725,6 +725,10 @@ class FreeBSDVMBootTask(Task):
             default=VMRun.BlockDriver.VIRTIO,
             type=VMRun.BlockDriver
         ),
+        'cpu': TaskParameter(
+            description="CPU model to emulate, QEMU only",
+            type=str
+        ),
         'disk_list': TaskParameter(
             description="A list of extra files to add as disks",
             type=str
@@ -747,6 +751,10 @@ class FreeBSDVMBootTask(Task):
             description="Number of CPUs to allocate to the VM",
             default=2,
         ),
+        'nested_virt': TaskParameter(
+            description="Provide hardware virtualization support to the VM, QEMU only",
+            default=False,
+        ),
         'nic_driver': TaskParameter(
             description="Network interface driver to use for the VM",
             default=VMRun.NetworkDriver.VIRTIO,
@@ -768,6 +776,10 @@ class FreeBSDVMBootTask(Task):
     }
 
     def run(self, ctx):
+        if self.hypervisor != VMHypervisor.QEMU and self.cpu is not None:
+            raise ValueError("The cpu parameter requires QEMU")
+        if self.hypervisor != VMHypervisor.QEMU and self.nested_virt:
+            raise ValueError("The nested_virt parameter requires QEMU")
         match self.hypervisor:
             case VMHypervisor.BHYVE: cls = BhyveRun
             case VMHypervisor.QEMU: cls = QEMURun
@@ -781,6 +793,8 @@ class FreeBSDVMBootTask(Task):
             nic_driver=self.nic_driver,
             p9_shares=self.p9_shares,
             ssh_key=self.vm_image.ssh_key,
+            cpu=self.cpu,
+            nested_virt=self.nested_virt,
         )
 
         # Save ssh and gdb addresses for later use.
@@ -878,6 +892,10 @@ class FreeBSDRegressionTestSuiteBuildTask(FreeBSDSrcBuildAndInstallTask):
         # The in-tree ZFS tests take a long time to run and aren't very useful
         # outside of ZFS development.
         "WITHOUT_ZFS_TESTS=",
+        # WITHOUT_CLANG also disables LLVM_TARGET_ALL, which makes cross
+        # builds bootstrap a compiler and linker even when the host's match
+        # the source tree.
+        "WITH_LLVM_TARGET_ALL=",
     ])
 
 
@@ -1323,6 +1341,38 @@ class FreeBSDDTraceTestSuiteTask(FreeBSDRegressionTestSuiteTask):
 
     inputs = {
         'vm_image': FreeBSDDTraceTestSuiteVMImageTask,
+    }
+
+
+class FreeBSDVMMTestSuiteBuildTask(FreeBSDRegressionTestSuiteBuildTask):
+    # QEMU only provides nested virtualization to arm64 guests.
+    machine = "arm64/aarch64"
+
+
+class FreeBSDVMMTestSuiteVMImageTask(FreeBSDRegressionTestSuiteVMImageTask):
+    packages = ""
+
+    rc_kld_list = "vmm"
+
+    inputs = {
+        'build': FreeBSDVMMTestSuiteBuildTask,
+    }
+
+
+class FreeBSDVMMTestSuiteTask(FreeBSDRegressionTestSuiteTask):
+    """
+    Boot a virtual machine with nested virtualization and run the vmm(4)
+    regression test suite.  The default CPU model has VHE; set the cpu
+    parameter to cortex-a72 to test without it.
+    """
+    name = "freebsd-vmm-test-suite"
+
+    hypervisor = VMHypervisor.QEMU
+    nested_virt = True
+    tests = "sys/vmm"
+
+    inputs = {
+        'vm_image': FreeBSDVMMTestSuiteVMImageTask,
     }
 
 
