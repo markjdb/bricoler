@@ -85,7 +85,7 @@ for i in $(jot $COUNT); do
         --output=$REPORT_LOG -r $REPORT_DB
 
     if [ $status -ne 0 ]; then
-        exit $?
+        exit $status
     fi
 done
 

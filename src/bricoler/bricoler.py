@@ -1023,6 +1023,7 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
     }
 
     outputs = {
+        'kyua_status': int,
         'lingering_jails': str,
         'report_db_path': Path,
         'report_txt_path': Path,
@@ -1053,9 +1054,15 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
                 "-j", str(self.parallelism),
                 "-r", "/root/kyua.db",
                 "-o", "/root/kyua-report.txt",
-            ] + self.tests.split()
+            ] + self.tests.split() + [
+                ";", "echo", "$?", ">", "/root/run-kyua.status",
+            ]
             vm.sendcmd(cmd)
             vm.wait_for_prompt(timeout=10*3600)
+
+            kyua_status = int(ssh.get_output(["cat", "/root/run-kyua.status"]))
+            if kyua_status != 0:
+                warn(f"run-kyua exited with status {kyua_status}")
 
             report_db_path = Path.cwd() / "kyua.db"
             report_txt_path = Path.cwd() / "kyua-report.txt"
@@ -1086,6 +1093,7 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
                 self._gdb("-ex", f"thread {e.cpuid + 1}")
             raise e
         return {
+            'kyua_status': kyua_status,
             'lingering_jails': lingering_jails,
             'report_db_path': report_db_path,
             'report_txt_path': report_txt_path,
