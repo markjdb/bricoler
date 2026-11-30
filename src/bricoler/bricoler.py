@@ -1340,6 +1340,38 @@ class FreeBSDDTraceTestSuiteTask(FreeBSDRegressionTestSuiteTask):
     }
 
 
+class FreeBSDVMMTestSuiteBuildTask(FreeBSDRegressionTestSuiteBuildTask):
+    # QEMU only provides nested virtualization to arm64 guests.
+    machine = "arm64/aarch64"
+
+
+class FreeBSDVMMTestSuiteVMImageTask(FreeBSDRegressionTestSuiteVMImageTask):
+    packages = ""
+
+    rc_kld_list = "vmm"
+
+    inputs = {
+        'build': FreeBSDVMMTestSuiteBuildTask,
+    }
+
+
+class FreeBSDVMMTestSuiteTask(FreeBSDRegressionTestSuiteTask):
+    """
+    Boot a virtual machine with nested virtualization and run the vmm(4)
+    regression test suite.  The default CPU model has VHE; set the cpu
+    parameter to cortex-a72 to test without it.
+    """
+    name = "freebsd-vmm-test-suite"
+
+    hypervisor = VMHypervisor.QEMU
+    nested_virt = True
+    tests = "sys/vmm"
+
+    inputs = {
+        'vm_image': FreeBSDVMMTestSuiteVMImageTask,
+    }
+
+
 class CheriBSDSrcGitCheckoutTask(FreeBSDSrcGitCheckoutTask):
     name = "cheribsd-src-git-checkout"
 
