@@ -262,11 +262,15 @@ def run_workloads(
                         target=paused_proc,
                     )
                     proc.start()
-                    MetricRegistry.target_pid = proc.pid
-                    MetricRegistry.start_sampling_threads()
-                    # Sample diff metrics before resuming the benchmark process.
-                    MetricRegistry.sample_diff_metrics()
-
+                    try:
+                        MetricRegistry.target_pid = proc.pid
+                        MetricRegistry.start_sampling_threads()
+                        # Sample diff metrics before resuming the benchmark process.
+                        MetricRegistry.sample_diff_metrics()
+                    except Exception:
+                        proc.terminate()
+                        proc.join()
+                        raise
                     start_ts = time.perf_counter()
                     sema.release()
                     proc.join()
