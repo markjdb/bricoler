@@ -261,6 +261,7 @@ def run_workloads(
                     proc = Process(
                         target=paused_proc,
                     )
+                    proc.start()
                     MetricRegistry.target_pid = proc.pid
                     MetricRegistry.start_sampling_threads()
                     # Sample diff metrics before resuming the benchmark process.
@@ -271,8 +272,8 @@ def run_workloads(
                     proc.join()
                     end_ts = time.perf_counter()
                 finally:
-                    MetricRegistry.target_pid = None
                     MetricRegistry.stop_sampling_threads()
+                    MetricRegistry.target_pid = None
                     # Sample diff metrics now that the benchmark finished.
                     MetricRegistry.sample_diff_metrics()
 
