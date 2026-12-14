@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from importlib import resources
@@ -249,13 +250,14 @@ def run_workloads(
                 try:
                     def paused_proc():
                         sema.acquire()
-                        subprocess.run(
+                        result = subprocess.run(
                             [time_cmd, "-p", "-o", timefile, "--", *argv],
                             cwd=suite_dir,
                             env=env,
                             stdout=out,
                             stderr=subprocess.STDOUT,
                         )
+                        sys.exit(result.returncode)
                     proc = Process(
                         target=paused_proc,
                     )
