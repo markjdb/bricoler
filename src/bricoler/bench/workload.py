@@ -240,7 +240,7 @@ def run_workloads(
         run_results: Dict = {}
         for i in range(workload["iterations"]):
             log.info(f"Running '{name}', iteration {i + 1} of {workload['iterations']}")
-            sema = Semaphore(1)
+            sema = Semaphore(0)
 
             fd, timefile = tempfile.mkstemp()
             os.close(fd)
@@ -261,14 +261,11 @@ def run_workloads(
                     proc = Process(
                         target=paused_proc,
                     )
-                    sema.release()
                     MetricRegistry.target_pid = proc.pid
                     MetricRegistry.start_sampling_threads()
                     # Sample diff metrics before resuming the benchmark process.
                     MetricRegistry.sample_diff_metrics()
 
-                    sema.acquire()
-                    proc.start()
                     start_ts = time.perf_counter()
                     sema.release()
                     proc.join()
