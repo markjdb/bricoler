@@ -32,6 +32,7 @@ from .bench.workload import load_workloads, run_workloads, setup_suites
 from .config import Config
 from .git import GitRepository
 from .mtree import MtreeFile
+from . import syscov
 from .task import Task, TaskParameter, TaskParameterBinding, TaskMeta, TaskSchedule
 from .util import EmailReport, P9ShareList, chdir, host_machine, info, run_cmd, warn, ncpu
 from .vm import FreeBSDVM, VMImage, VMHypervisor, BhyveRun, QEMURun, RVVMRun, SSHCommandRunner, VMRun
@@ -1001,6 +1002,9 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
     ncpus = os.cpu_count() // 2
     memory = 1024 * (os.cpu_count() // 2)
 
+    # Collect kernel code coverage if the kernel was built with options SYSCOV.
+    _collect_coverage = True
+
     inputs = {
         'vm_image': FreeBSDRegressionTestSuiteVMImageTask,
     }
@@ -1031,6 +1035,7 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
     }
 
     outputs = {
+        'coverage_path': Optional[Path],
         'lingering_jails': str,
         'report_db_path': Path,
         'report_txt_path': Path,
@@ -1045,10 +1050,19 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
                 "Cannot run tests, VM must be run in non-interactive mode"
             )
 
+        coverage_dump = None
         try:
             vm.boot_to_login()
 
             ssh = SSHCommandRunner(vm.vmrun.ssh_addr, vm.vmrun.ssh_key)
+
+            coverage = False
+            if self._collect_coverage:
+                try:
+                    ssh.get_output(["sysctl", "-n", "kern.features.syscov"])
+                    coverage = True
+                except subprocess.CalledProcessError:
+                    pass
 
             profile_path = Path.cwd() / "kyua.profile"
             if profile_path.exists():
@@ -1062,6 +1076,9 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
                 "-r", "/root/kyua.db",
                 "-o", "/root/kyua-report.txt",
             ] + self.tests.split()
+            if coverage:
+                # Leave out what ran while booting.
+                ssh.run_cmd(["sysctl", "kern.syscov.clear=1"])
             vm.sendcmd(cmd)
             vm.wait_for_prompt(timeout=10*3600)
 
@@ -1076,6 +1093,11 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
             except subprocess.CalledProcessError:
                 # Might be running a version of kyua that doesn't emit profiles.
                 warn("Failed to retrieve kyua profile from VM")
+
+            if coverage:
+                coverage_dump = Path.cwd() / "syscov.out"
+                ssh.run_cmd(["sysctl -b kern.syscov.bitmap > /root/syscov.out"])
+                ssh.scp_from(Path("/root/syscov.out"), coverage_dump)
 
             lingering_jails = ssh.get_output(["jls", "-v", "-d", "name"])
             uname_a = ssh.get_output(["uname", "-a"])
@@ -1093,18 +1115,59 @@ class FreeBSDRegressionTestSuiteTask(FreeBSDVMBootTask):
             if self.gdb_on_panic:
                 self._gdb("-ex", f"thread {e.cpuid + 1}")
             raise e
+
+        coverage_path = None
+        if coverage_dump is not None:
+            coverage_path = self._coverage_report(coverage_dump)
         return {
+            'coverage_path': coverage_path,
             'lingering_jails': lingering_jails,
             'report_db_path': report_db_path,
             'report_txt_path': report_txt_path,
             'uname_a': uname_a,
         }
 
+    def _coverage_report(self, dump: Path) -> Optional[Path]:
+        """
+        Map the coverage dump to source using the kernel and modules with debug
+        info from the kernel build directory, and write the reports to
+        ./coverage.
+        """
+        kernels = sorted((self.vm_image.objdir / "sys").glob("*/kernel.full"),
+                         key=lambda p: p.stat().st_mtime)
+        if len(kernels) == 0:
+            warn("No kernel with debug info, skipping the coverage report")
+            return None
+        kerndir = kernels[-1].parent
+        elfs = {"kernel": kernels[-1]}
+        for path in kerndir.glob("modules/**/*.ko.full"):
+            elfs[path.name.removesuffix(".full")] = path
+
+        coverage_path = Path.cwd() / "coverage"
+        try:
+            # Only map the files that were loaded during the run.
+            loaded = [Path(path).name for path, *_ in syscov.read_dump(dump)]
+            text = syscov.report(
+                [str(dump)],
+                [str(elfs[name]) for name in loaded if name in elfs],
+                str(coverage_path),
+            )
+        except (ValueError, OSError, subprocess.CalledProcessError) as e:
+            warn(f"Failed to write the coverage report: {e}")
+            return None
+        info(text[:text.index("\n\n")])
+        return coverage_path
+
+    def _coverage_report_action(self, *args):
+        with open(Path.cwd() / "coverage" / "coverage.txt", 'r', errors='replace') as f:
+            return pydoc.pager(f.read())
+
     def _report(self, *args):
         with open(Path.cwd() / "kyua-report.txt", 'r', errors='replace') as f:
             return pydoc.pager(f.read())
 
     actions = {
+        'coverage-report': _coverage_report_action,
         'report': _report,
     }
 
@@ -1211,6 +1274,7 @@ class FreeBSDRegressionTestSuiteCITask(FreeBSDRegressionTestSuiteTask):
             with chdir(Path("./flaky-check")):
                 self.parallelism = 1
                 self.tests = " ".join(failing_tests)
+                self._collect_coverage = False
                 flaky_outputs = super().run(ctx)
 
             flaky_passed = set(KyuaDB(flaky_outputs['report_db_path']).passed())
