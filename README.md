@@ -75,39 +75,34 @@ More extensive usage information can be found in the man page `man share/bricole
 
 ## Benchmarks
 
-bricoler can run benchmarks and collect various metrics while they're running. The set of benchmarks to run (identified as `<suite>:<benchmark>` pairs), the number of iterations, and the metrics are specified using a JSON-based configuration file e.g.:
+bricoler can run benchmarks and collect various metrics while they're running. Each benchmark suite has its own task (e.g., `bench-will-it-scale`), with each benchmark
+having a `*-build` task which builds the suite.:
+
+```sh
+bricoler bench-will-it-scale \
+    --bench-will-it-scale/benchmarks=mmap1_processes \
+    --bench-will-it-scale/iterations=40 \
+    --bench/sysctls="vm.pmap.pde.promotions vm.pmap.pde.demotions"
+```
+
+Metrics can also be specified through a JSON configuration file passed using `--bench/metric_config`, e.g.:
 
 ```json
 {
-  "benchmarks": [
-    "freebsd-src:buildkernel"
-  ],
-  "description": "Build the FreeBSD kernel",
-  "iterations": 1,
-  "metrics": {
-    "sysctl": [
-      {
-        "name": "vm stats",
-        "oids": [
-          "vm.pmap.pde.promotions",
-          "vm.pmap.pde.mappings",
-          "vm.pmap.pde.p_failures",
-          "vm.pmap.pde.demotions"
-        ]
-      }
-    ]
-  }
+  "sysctl": [
+    {
+      "name": "vm stats",
+      "oids": [
+        "vm.pmap.pde.promotions",
+        "vm.pmap.pde.demotions"
+      ],
+      "sampling_rate": 1000
+    }
+  ]
 }
 ```
 
-Then run:
-
-```
-bricoler bench --bench/workload_config=buildkernel.conf
-```
-
-Benchmark suites are built automatically and can be set up
-separately with `--bench/action=setup`.
+Each benchmark task comes with a set of predefined metrics that are tracked if no metrics were configured through the command-line or a saved alias.
 
 ## License
 

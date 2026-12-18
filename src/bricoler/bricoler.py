@@ -19,21 +19,21 @@ import time
 import coloredlogs
 import logging as log
 
+from abc import abstractmethod
 from datetime import datetime
 from enum import Enum
 from importlib import resources
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Type, Union
 
-from .bench.config import load_run_config
 from .bench.metric import MetricRegistry
-from .bench.workload import load_workloads, run_workloads, setup_suites
+from .bench.workload import run_workloads
 
 from .config import Config
 from .git import GitRepository
 from .mtree import MtreeFile
 from .task import Task, TaskParameter, TaskParameterBinding, TaskMeta, TaskSchedule
-from .util import EmailReport, P9ShareList, chdir, host_machine, info, run_cmd, warn, ncpu
+from .util import EmailReport, P9ShareList, chdir, host_machine, info, install_missing_packages, run_cmd, warn, ncpu
 from .vm import FreeBSDVM, VMImage, VMHypervisor, BhyveRun, QEMURun, RVVMRun, SSHCommandRunner, VMRun
 
 
@@ -2187,85 +2187,218 @@ class SyzkallerFuzzFreeBSDTask(Task):
         self.run_cmd(cmd)
 
 
-class BenchmarkTask(Task):
+class BenchmarkConfigTask(Task):
     """
-    Run a set of benchmarks and collect metrics.
-
-    The benchmarks and the metrics one wishes to sample during
-    their runtime described by a workload configuration file.
+    Configure the metrics collected by benchmark tasks.
     """
     name = "bench"
 
     parameters = {
-        'workload_config': TaskParameter(
-            description="Path to the benchmark run configuration file",
-            required=True,
+        'metric_config': TaskParameter(
+            description="Path to a JSON metric configuration file",
+            type=Path,
         ),
-        'action': TaskParameter(
-            description="Set up the benchmark suites or run the benchmarks",
-            choices=["setup", "run"],
-            default="run",
+        'sysctls': TaskParameter(
+            description="A space-separated list of sysctl OIDs to sample "
+                        "before and after each benchmark iteration",
+            default="",
+        ),
+    }
+
+    outputs = {
+        'metrics': dict,
+    }
+
+    def run(self, ctx):
+        metrics = {}
+        config_path = self.metric_config
+        if config_path is not None:
+            with open(self.config.workdir / config_path) as f:
+                metrics = json.load(f)
+        if self.sysctls:
+            metrics.setdefault("sysctl", []).append({
+                "name": "sysctls",
+                "oids": self.sysctls.split(),
+            })
+        return {'metrics': metrics}
+
+
+class BenchmarkTask(Task):
+    """
+    Run benchmarks from a benchmark suite and collect metrics.
+    Each individual suite subclasses this task.
+    """
+    parameters = {
+        'benchmarks': TaskParameter(
+            description="A space-separated list of benchmarks to run, "
+                        "or the empty string to run all benchmarks",
+            default="",
+        ),
+        'iterations': TaskParameter(
+            description="Number of times to run each benchmark",
+            default=1,
         ),
         'verbose': TaskParameter(
-            description="Increase logging level and record benchmark output",
+            description="Increase logging level",
             default=False,
         ),
     }
 
+    inputs = {
+        'bench': BenchmarkConfigTask,
+    }
+
+    _benchmarks: List[str] = []
+    _default_metrics: Dict = {}
+
+    @abstractmethod
+    def _command(self, benchmark: str) -> List[str]:
+        pass
+
     def run(self, ctx):
         coloredlogs.install(level="DEBUG" if self.verbose else "INFO")
 
-        config_path = Path(self.workload_config)
-        if not config_path.is_absolute() and not config_path.is_file():
-            config_path = self.config.workdir / config_path
+        benchmarks = self.benchmarks.split() or self._benchmarks
+        for name in benchmarks:
+            if name not in self._benchmarks:
+                raise ValueError(f"Unknown benchmark '{name}' in task '{self.name}'")
 
-        run_config = load_run_config(config_path)
+        # Don't load the default metrics if the user explicitly configured them
+        if not self.bench.metrics:
+            MetricRegistry.load_metrics(self._default_metrics)
+        else:
+            MetricRegistry.load_metrics(self.bench.metrics)
 
-        if self.action not in ("setup", "run"):
-            raise ValueError(f"Unknown benchmark action '{self.action}'")
+        workloads = {name: self._command(name) for name in benchmarks}
+        results = run_workloads(workloads, self.build.repo.path, self.iterations,
+                                self.verbose)
 
-        match self.action:
-            case "setup":
-                # Load the JSON definitions of the selected benchmark suites,
-                # then clone and build their repositories.
-                suites, workloads = load_workloads(run_config)
-                setup_suites(suites, workloads)
-            case "run":
-                suites, workloads = load_workloads(run_config)
+        # Add metadata describing the run.
+        results["uname"] = os.uname().version
+        results["host"] = os.uname().nodename
+        results["ncpu"] = ncpu()
+        results["date"] = datetime.now().isoformat(timespec="seconds")
+        results["revision"] = self.build.repo.checked_out_revision()
 
-                # Load the metrics requested by the run configuration.
-                MetricRegistry.load_metrics(run_config["metrics"])
+        result_filename = f"{self.name}-{datetime.now().strftime('%d%m%Y-%H%M')}.json"
+        results_dir = Path("./results")
+        results_dir.mkdir(parents=True, exist_ok=True)
+        result_path = results_dir / result_filename
+        with result_path.open("w") as file:
+            json.dump(results, file, indent=2)
 
-                # Make sure the benchmark suites are built before running them.
-                suite_dirs, suite_revisions = setup_suites(suites, workloads)
-
-                cpus = ncpu()
-                results = run_workloads(workloads, suite_dirs, cpus,
-                                        self.verbose)
-
-                # Add metadata describing the run.
-                results["uname"] = os.uname().version
-                results["host"] = os.uname().nodename
-                results["ncpu"] = cpus
-                results["date"] = datetime.now().isoformat(timespec="seconds")
-                results["description"] = run_config.get("description")
-                results["config"] = str(config_path)
-                results["suites"] = {
-                    name: {"revision": suite_revisions.get(name)}
-                    for name in suite_dirs
-                }
-
-                config_name = os.path.splitext(config_path.name)[0]
-                result_filename = f"{config_name}-{datetime.now().strftime('%d%m%Y-%H%M')}.json"
-                results_dir = Path("./results")
-                results_dir.mkdir(parents=True, exist_ok=True)
-                result_path = results_dir / result_filename
-                with result_path.open("w") as file:
-                    json.dump(results, file, indent=2)
-
-                log.info(f"Wrote benchmarking results to '{result_filename}'")
+        log.info(f"Wrote benchmarking results to '{result_filename}'")
 
         return {}
+
+
+class WillItScaleGitCheckoutTask(GitCheckoutTask):
+
+    name = "will-it-scale-git-checkout"
+
+    url = "https://github.com/markjdb/will-it-scale"
+    branch = "master"
+
+
+class WillItScaleBuildTask(Task):
+
+    name = "will-it-scale-build"
+
+    inputs = {
+        'src': WillItScaleGitCheckoutTask,
+    }
+
+    outputs = {
+        'repo': GitRepository,
+    }
+
+    def run(self, ctx):
+        if not self.skip:
+            install_missing_packages(["gmake", "hwloc2"])
+        with chdir(self.src.repo.path):
+            self.run_cmd(["gmake", "-j", str(ctx.max_jobs)])
+        return {'repo': self.src.repo}
+
+
+class BenchWillItScaleTask(BenchmarkTask):
+
+    name = "bench-will-it-scale"
+
+    inputs = {
+        'build': WillItScaleBuildTask,
+    }
+
+    _benchmarks = [
+        f"{test}_{mode}"
+        for test in [
+            "context_switch1", "dup1", "eventfd1", "fallocate1", "fallocate2",
+            "futex1", "futex2", "futex3", "futex4", "getppid1", "lock1", "lock2",
+            "lseek1", "lseek2", "malloc_fill1", "malloc_fill2", "malloc1",
+            "malloc2", "mmap1", "mmap2", "open1", "open2", "open3",
+            "page_fault1", "page_fault2", "page_fault3", "pipe1", "poll1",
+            "poll2", "posix_semaphore1", "pread1", "pread2", "pread3",
+            "pthread_mutex1", "pthread_mutex2", "pthread_mutex3",
+            "pthread_mutex4", "pthread_mutex5", "pwrite1", "pwrite2", "pwrite3",
+            "read1", "read2", "read3", "read4", "readseek1", "readseek2",
+            "readseek3", "sched_yield", "signal1", "tlb_flush1", "tlb_flush2",
+            "tlb_flush3", "unix1", "unlink1", "unlink2", "write1", "writeseek1",
+            "writeseek2", "writeseek3",
+        ]
+        for mode in ("processes", "threads")
+    ]
+
+    _default_metrics = {
+        "sysctl": [
+            {
+                "name": "will-it-scale",
+                "oids": [
+                    "vm.stats.sys.v_swtch",
+                    "vm.stats.sys.v_syscall",
+                    "vm.stats.sys.v_trap",
+                    "vm.stats.vm.v_vm_faults",
+                ],
+            },
+        ],
+    }
+
+    def _command(self, benchmark):
+        return [f"./{benchmark}", "-t", str(ncpu())]
+
+
+class BenchFreeBSDSrcGitCheckoutTask(GitCheckoutTask):
+
+    name = "bench-freebsd-src-git-checkout"
+
+    url = "https://github.com/freebsd/freebsd-src"
+    branch = "release/15.2.0"
+
+
+class BenchFreeBSDSrcTask(BenchmarkTask):
+
+    name = "bench-freebsd-src"
+
+    inputs = {
+        'build': BenchFreeBSDSrcGitCheckoutTask,
+    }
+
+    _benchmarks = ["buildworld", "buildkernel"]
+
+    _default_metrics = {
+        "sysctl": [
+            {
+                "name": "freebsd-src",
+                "oids": [
+                    "vm.stats.sys.v_swtch",
+                    "vm.stats.sys.v_syscall",
+                    "vm.stats.vm.v_forks",
+                    "vm.stats.vm.v_vm_faults",
+                ],
+            },
+        ],
+    }
+
+    def _command(self, benchmark):
+        return ["make", "-j", str(ncpu()), "WITH_CLEAN=", benchmark]
 
 
 #
