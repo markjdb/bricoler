@@ -2370,7 +2370,7 @@ class BenchFreeBSDSrcGitCheckoutTask(GitCheckoutTask):
     name = "bench-freebsd-src-git-checkout"
 
     url = "https://github.com/freebsd/freebsd-src"
-    branch = "releng/15.1"
+    branch = "release/15.2.0"
 
 
 class BenchFreeBSDSrcTask(BenchmarkTask):
