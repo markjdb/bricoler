@@ -216,6 +216,7 @@ class BhyveRun(VMRun):
         if BhyveRun.has_monitor_mode():
             vmname = f"bricoler-{uuid.uuid4()}"
         else:
+            vmname = "bricoler"
             destroy_cmd = ["bhyvectl", f"--vm={vmname}", "--destroy"]
             run_cmd(destroy_cmd, check_result=False)
 
