@@ -102,6 +102,8 @@ Metrics can also be specified through a JSON configuration file passed using `--
 }
 ```
 
+Each benchmark task comes with a set of predefined metrics that are tracked if no metrics were configured through the command-line or a saved alias.
+
 ## License
 
 `bricoler` is distributed under the terms of the [BSD-2-Clause](https://spdx.org/licenses/BSD-2-Clause.html) license.

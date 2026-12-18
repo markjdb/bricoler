@@ -2249,6 +2249,7 @@ class BenchmarkTask(Task):
     }
 
     _benchmarks: List[str] = []
+    _default_metrics: Dict = {}
 
     @abstractmethod
     def _command(self, benchmark: str) -> List[str]:
@@ -2262,8 +2263,11 @@ class BenchmarkTask(Task):
             if name not in self._benchmarks:
                 raise ValueError(f"Unknown benchmark '{name}' in task '{self.name}'")
 
-        # Load the metrics requested by the bench task.
-        MetricRegistry.load_metrics(self.bench.metrics)
+        # Don't load the default metrics if the user explicitly configured them
+        if not self.bench.metrics:
+            MetricRegistry.load_metrics(self._default_metrics)
+        else:
+            MetricRegistry.load_metrics(self.bench.metrics)
 
         workloads = {name: self._command(name) for name in benchmarks}
         results = run_workloads(workloads, self.build.repo.path, self.iterations,
@@ -2343,6 +2347,20 @@ class BenchWillItScaleTask(BenchmarkTask):
         for mode in ("processes", "threads")
     ]
 
+    _default_metrics = {
+        "sysctl": [
+            {
+                "name": "will-it-scale",
+                "oids": [
+                    "vm.stats.sys.v_swtch",
+                    "vm.stats.sys.v_syscall",
+                    "vm.stats.sys.v_trap",
+                    "vm.stats.vm.v_vm_faults",
+                ],
+            },
+        ],
+    }
+
     def _command(self, benchmark):
         return [f"./{benchmark}", "-t", str(ncpu())]
 
@@ -2364,6 +2382,20 @@ class BenchFreeBSDSrcTask(BenchmarkTask):
     }
 
     _benchmarks = ["buildworld", "buildkernel"]
+
+    _default_metrics = {
+        "sysctl": [
+            {
+                "name": "freebsd-src",
+                "oids": [
+                    "vm.stats.sys.v_swtch",
+                    "vm.stats.sys.v_syscall",
+                    "vm.stats.vm.v_forks",
+                    "vm.stats.vm.v_vm_faults",
+                ],
+            },
+        ],
+    }
 
     def _command(self, benchmark):
         return ["make", "-j", str(ncpu()), "WITH_CLEAN=", benchmark]
